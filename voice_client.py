@@ -522,7 +522,7 @@ class VoiceClient:
         except asyncio.CancelledError:
             logger.info("Disconnect timer cancelled")
 
-    _ALLOWED_RECONNECT_CLOSE_CODES: Set[int] = {1001, 1006, 4015}
+    _ALLOWED_RECONNECT_CLOSE_CODES: Set[int] = {1001, 1006, 4006, 4015}
 
     @classmethod
     def _should_reconnect(cls, exception: ConnectionClosed) -> bool:
