@@ -4,9 +4,9 @@
 #
 #    pip-compile requirements.in
 #
-anyio==4.15.1
+anyio==4.16.0
     # via httpx
-certifi==2026.7.22
+certifi==2026.11.20
     # via
     #   httpcore
     #   httpx
@@ -16,25 +16,25 @@ cffi==2.1.1
     #   pynacl
 construct==2.10.70
     # via -r requirements.in
-cryptography==50.0.2
+cryptography==51.0.1
     # via -r requirements.in
-deno==2.9.7
+deno==2.9.9
     # via -r requirements.in
 h11==0.16.0
     # via httpcore
 httpcore==1.0.9
     # via httpx
-httpx==0.28.1
+httpx==0.29.0
     # via -r requirements.in
-idna==3.20
+idna==3.22
     # via
     #   anyio
     #   httpx
 isodate==0.7.2
     # via -r requirements.in
-loguru==0.7.3
+loguru==0.8.0
     # via -r requirements.in
-pycparser==3.0
+pycparser==3.12
     # via cffi
 pynacl==1.6.2
     # via -r requirements.in
@@ -42,11 +42,11 @@ python-dotenv==1.2.4
     # via -r requirements.in
 typing-extensions==4.16.0
     # via anyio
-urllib3==2.8.0
+urllib3==2.8.1
     # via -r requirements.in
-websockets==17.2
+websockets==17.4
     # via -r requirements.in
-yt-dlp==2026.9.27.232945.dev0
+yt-dlp==2026.12.18.232715.dev0
     # via -r requirements.in
-yt-dlp-ejs==0.8.0
+yt-dlp-ejs==0.9.0
     # via -r requirements.in
