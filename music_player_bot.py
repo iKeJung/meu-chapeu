@@ -2,13 +2,20 @@ import asyncio
 import http_client
 import media_fetcher
 import interactions
+import traceback
 
 from interactions import InteractionFlag, TextComponent, ThumbnailComponent, SectionComponent
 from client import UserInteraction, UserInteractionHandler, VoiceService
 from voice_client import VoiceClient
 from media_file import MediaFile
 from logs import logger as base_logger
-from typing import Dict, Any
+from typing import Dict, Any, NamedTuple
+
+
+class _QueueItem(NamedTuple):
+    media_file: MediaFile
+    interaction: UserInteraction
+    download_task: asyncio.Task
 
 
 class _MusicSession:
@@ -33,11 +40,14 @@ class _MusicSession:
     def channel_id(self) -> str:
         return self._vc.channel_id
 
-    def add_to_queue(self, media_file: MediaFile) -> None:
+    def add_to_queue(self, media_file: MediaFile, interaction: UserInteraction) -> None:
         self._ensure_not_closed()
 
-        self._logger.info(f"Adding media {media_file.title} to the queue")
-        self._media_queue.put_nowait(media_file)
+        asyncio.create_task(interaction.respond(build_media_response(media_file, interaction.user_id)))
+        download_task = asyncio.create_task(asyncio.to_thread(media_file.download))
+
+        self._logger.info(f"Adding media {media_file.title} from interaction {interaction.id} to the queue and starting download")
+        self._media_queue.put_nowait(_QueueItem(media_file, interaction, download_task))
 
     def skip_current(self) -> bool:
         self._ensure_not_closed()
@@ -61,9 +71,23 @@ class _MusicSession:
         try:
             while not self._vc.closed:
                 self._logger.info("Waiting for next media")
-                media_file = await self._media_queue.get()
+                media_file, interaction, download_task = await self._media_queue.get()
 
-                await self._vc.play_audio(media_file)
+                try:
+                    self._logger.info(f"Waiting for download of {media_file}")
+                    await download_task
+
+                    self._logger.info(f"Now playing {media_file}")
+                    await self._vc.play_audio(media_file.opus_packets())
+                except media_fetcher.MediaFetchError:
+                    self._logger.exception(f"Failed to fetch {media_file}. Skipping.")
+                    await interaction.followup(interactions.build_string_followup(f"❌ Download error. Skipped.\n```\n{traceback.format_exc()}```"))
+                    continue
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    await interaction.followup(interactions.build_string_followup(f"❌ Error. Skipped.\n```\n{traceback.format_exc()}```"))
+
         except asyncio.CancelledError:
             pass
         self._logger.info("Session closed")
@@ -150,9 +174,7 @@ class MusicPlayerBot(UserInteractionHandler):
             await interaction.respond(MEDIA_DURATION_TOO_LONG_RESPONSE)
             return
 
-        asyncio.create_task(interaction.respond(build_media_response(media, interaction.user_id)))
-        asyncio.get_running_loop().run_in_executor(None, media.download)
-        session.add_to_queue(media)
+        session.add_to_queue(media, interaction)
 
     async def _handle_skip(self, interaction: UserInteraction) -> None:
         session = self._sessions.get(interaction.guild_id)

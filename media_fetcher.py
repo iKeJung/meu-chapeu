@@ -11,7 +11,7 @@ from media_file import MediaFile
 from pathlib import Path
 from arguments import args
 
-__all__ = ["fetch_media_for_query"]
+__all__ = ["fetch_media_for_query", "MediaFetchError"]
 
 _API_SEARCH_URL = "https://www.googleapis.com/youtube/v3/search"
 _API_INFO_URL = "https://www.googleapis.com/youtube/v3/videos"
@@ -20,6 +20,10 @@ _logger = base_logger.bind(context="YoutubeDL")
 _SAVE_DIR = Path(tempfile.gettempdir()) / 'meu-chapeu'
 
 _client = httpx.AsyncClient()
+
+
+class MediaFetchError(Exception):
+    pass
 
 
 class _YoutubeDLLogger:
@@ -79,20 +83,19 @@ def _youtube_link(video_id: str) -> str:
     return f"https://youtube.com/watch?v={video_id}"
 
 
-def _download(video_id: str) -> bool:
+def _download(video_id: str) -> None:
     path = _file_path(video_id)
     if path.is_file():
         _logger.info(f"Video ID {video_id} is already downloaded, skipping download")
-        return True
+        return
 
     _logger.info(f"Downloading video ID {video_id}")
     try:
         _ydl.download([_youtube_link(video_id)])
-    except yt_dlp.utils.DownloadError:
+    except yt_dlp.utils.DownloadError as e:
         _logger.error(f"Failed to download video ID {video_id}")
-        return False
+        raise MediaFetchError(f"Could not download video ID {video_id}") from e
     _logger.info(f"Downloaded video ID {video_id} successfully")
-    return True
 
 
 def _is_youtube_url(netloc: str) -> bool:
@@ -142,7 +145,7 @@ async def _build_media_file(video_id: str) -> MediaFile | None:
                          views=int(data["statistics"]["viewCount"]),
                          likes=int(data["statistics"]["likeCount"]) if "likeCount" in data["statistics"] else None,
                          published_at=isodate.parse_datetime(data["snippet"]["publishedAt"]),
-                         download_fn=lambda: _download(video_id))
+                         download=lambda: _download(video_id))
     return None
 
 

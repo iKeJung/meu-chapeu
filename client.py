@@ -80,6 +80,9 @@ class UserInteraction:
     async def respond(self, response: Dict[str, Any]) -> bool:
         return await http_client.respond_interaction(self.id, self.token, response)
 
+    async def followup(self, followup: Dict[str, Any]) -> bool:
+        return await http_client.followup_interaction(self.id, self.token, followup)
+
     @staticmethod
     def _parse_options(event: _Event) -> Dict[str, str]:
         if "options" in event["data"]:

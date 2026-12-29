@@ -7,11 +7,10 @@ import udp
 import websockets
 import dave.parser
 
-from typing import Any, List, Callable, Awaitable, Set, Dict
+from typing import Any, List, Callable, Awaitable, Set, Dict, Iterator
 from enum import IntEnum, unique
 from config import config
 from logs import logger as base_logger
-from media_file import MediaFile
 from dave.session import DaveSessionManager, DaveInvalidCommitException, TransitionType
 from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
 
@@ -171,26 +170,19 @@ class VoiceClient:
         finally:
             await self._close()
 
-    async def play_audio(self, media_file: MediaFile) -> None:
+    async def play_audio(self, opus_packets: Iterator[bytes]) -> None:
         if self._closed:
             return
 
         await self._ensure_ready()
         self._stop_idle_timer()
 
-        downloaded = await self._ensure_downloaded(media_file)
-        if not downloaded:
-            logger.warning(f"Download of {media_file} was not successful, skipping")
-            self._start_idle_timer()
-            return
-
-        logger.info(f"Now playing {media_file}")
         self._stop_event = threading.Event()
         sent_packets = await asyncio.get_running_loop().run_in_executor(
             None,
             udp.stream_audio,
             self._sock,
-            media_file,
+            opus_packets,
             self._ssrc,
             self._audio_seq,
             self._transport_encryption_key,
@@ -531,10 +523,3 @@ class VoiceClient:
     @staticmethod
     def _kicked_or_call_terminated(exception: ConnectionClosed) -> bool:
         return exception.rcvd is not None and exception.rcvd.code in {4014, 4022}
-
-    @staticmethod
-    async def _ensure_downloaded(media_file: MediaFile) -> bool:
-        if media_file.downloaded.done():
-            return media_file.downloaded.result()
-        logger.info(f"Waiting for download of {media_file}")
-        return await media_file.downloaded

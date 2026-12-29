@@ -5,10 +5,9 @@ import socket
 import time
 import threading
 
-from typing import Tuple, List
+from typing import Tuple, List, Iterator
 from logs import logger as base_logger
 from dave.session import DaveSessionManager, MediaKey
-from media_file import MediaFile
 
 logger = base_logger.bind(context="UDP")
 
@@ -68,15 +67,13 @@ def _build_audio_packet(payload: bytes, ssrc: int, sequence: int, timestamp: int
     return header + encrypted_payload + trunc_nonce.to_bytes(4, "little")
 
 
-def stream_audio(sock: socket.socket, media_file: MediaFile, ssrc: int,
+def stream_audio(sock: socket.socket, opus_packets: Iterator[bytes], ssrc: int,
                  initial_seq: int, encryption_key: List[int], nonce: int,
                  encryption_mode: str, stop_event: threading.Event, dave: DaveSessionManager) -> int:
     logger.info("Starting audio stream")
 
-    ts = random.getrandbits(32)  # TODO: should be voice client state
+    ts = random.getrandbits(32)
     k = bytes(encryption_key)
-
-    opus_packets = media_file.opus_packets()
 
     packets = (_build_audio_packet(payload, ssrc, initial_seq + i, ts + 960*i, k, nonce+i, encryption_mode, dave) for (i, payload) in enumerate(opus_packets))
 

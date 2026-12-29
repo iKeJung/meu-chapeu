@@ -53,6 +53,26 @@ async def respond_interaction(id: str, token: str, response: Dict[str, Any]) -> 
     return success
 
 
+async def followup_interaction(id: str, token: str, followup: Dict[str, Any]) -> bool:
+    followup_url = f"/webhooks/{config.application_id}/{token}"
+
+    logger.log("OUT", f"FOLLOWING UP INTERACTION {id}")
+
+    try:
+        resp = await _apost(followup_url, followup)
+    except httpx.TimeoutException as e:
+        logger.warning(f"INTERACTION {id} FOLLOWUP TIMEOUT: {e}")
+        return False
+
+    success = resp.status_code >= 200 and resp.status_code < 300
+    if success:
+        logger.log("IN", f"INTERACTION {id} FOLLOWUP SUCCESSFUL, STATUS {resp.status_code}")
+    else:
+        logger.warning(f"INTERACTION {id} FOLLOWUP ERROR, STATUS {resp.status_code}, BODY: {resp.json()}")
+
+    return success
+
+
 def _get(path: str) -> Dict[str, Any]:
     return _client.get(f"{_api_url}{path}").json()
 

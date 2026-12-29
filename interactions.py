@@ -79,6 +79,11 @@ def build_string_response(message: str, flags: int = 0) -> Dict[str, Any]:
                      "flags": flags}}
 
 
+def build_string_followup(message: str, flags: int = 0) -> Dict[str, Any]:
+    return {"content": message,
+            "flags": flags}
+
+
 def build_component_response(components: List[Component], flags: int = 0) -> Dict[str, Any]:
     return {"type": InteractionType.CHANNEL_MESSAGE_WITH_SOURCE,
             "data": {"flags": flags,
