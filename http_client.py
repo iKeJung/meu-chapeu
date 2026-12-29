@@ -3,7 +3,7 @@ import json
 from urllib.parse import urlencode
 
 from config import config
-from typing import Dict, Any
+from typing import Dict, Any, Tuple
 from logs import logger as base_logger
 
 logger = base_logger.bind(context="HttpClient")
@@ -53,13 +53,19 @@ async def respond_interaction(id: str, token: str, response: Dict[str, Any]) -> 
     return success
 
 
-async def followup_interaction(id: str, token: str, followup: Dict[str, Any]) -> bool:
+async def followup_interaction(id: str, token: str, followup: Dict[str, Any], txt_attachment: Tuple[str, str] | None = None) -> bool:
     followup_url = f"/webhooks/{config.application_id}/{token}"
 
     logger.log("OUT", f"FOLLOWING UP INTERACTION {id}")
 
     try:
-        resp = await _apost(followup_url, followup)
+        if txt_attachment is None:
+            resp = await _apost(followup_url, followup)
+        else:
+            filename, txtbytes = txt_attachment
+            files = {"payload_json": (None, json.dumps(followup), "application/json"),
+                     "files[0]": (filename, txtbytes, "text/plain")}
+            resp = await _aclient.post(f"{_api_url}{followup_url}", files=files)
     except httpx.TimeoutException as e:
         logger.warning(f"INTERACTION {id} FOLLOWUP TIMEOUT: {e}")
         return False

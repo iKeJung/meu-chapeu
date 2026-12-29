@@ -81,12 +81,12 @@ class _MusicSession:
                     await self._vc.play_audio(media_file.opus_packets())
                 except media_fetcher.MediaFetchError:
                     self._logger.exception(f"Failed to fetch {media_file}. Skipping.")
-                    await interaction.followup(interactions.build_string_followup(f"❌ Download error. Skipped.\n```\n{traceback.format_exc()}```"))
+                    await interaction.followup(interactions.build_string_followup("❌ Download error. Skipped."), ("traceback.py", traceback.format_exc()))  # .py ext enables syntax highlighting
                     continue
                 except asyncio.CancelledError:
                     raise
                 except Exception:
-                    await interaction.followup(interactions.build_string_followup(f"❌ Error. Skipped.\n```\n{traceback.format_exc()}```"))
+                    await interaction.followup(interactions.build_string_followup("❌ Error. Skipped."), ("traceback.py", traceback.format_exc()))
 
         except asyncio.CancelledError:
             pass

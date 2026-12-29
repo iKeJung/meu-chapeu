@@ -8,7 +8,7 @@ import json
 import random
 import websockets
 
-from typing import Dict, Any, Set, Protocol, Callable, Awaitable
+from typing import Dict, Any, Set, Protocol, Callable, Awaitable, Tuple
 from config import config
 from voice_client import VoiceClient
 from logs import logger as base_logger
@@ -80,8 +80,8 @@ class UserInteraction:
     async def respond(self, response: Dict[str, Any]) -> bool:
         return await http_client.respond_interaction(self.id, self.token, response)
 
-    async def followup(self, followup: Dict[str, Any]) -> bool:
-        return await http_client.followup_interaction(self.id, self.token, followup)
+    async def followup(self, followup: Dict[str, Any], txt_attachment: Tuple[str, str] | None = None) -> bool:
+        return await http_client.followup_interaction(self.id, self.token, followup, txt_attachment=txt_attachment)
 
     @staticmethod
     def _parse_options(event: _Event) -> Dict[str, str]:
