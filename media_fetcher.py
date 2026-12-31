@@ -1,3 +1,8 @@
+import asyncio
+import math
+import threading
+from datetime import datetime, timezone
+
 import httpx
 import tempfile
 import urllib.parse
@@ -11,7 +16,7 @@ from media_file import MediaFile
 from pathlib import Path
 from arguments import args
 
-__all__ = ["fetch_media_for_query", "MediaFetchError"]
+__all__ = ["fetch_media_for_query", "MediaFetchError", "is_soundcloud_query"]
 
 _API_SEARCH_URL = "https://www.googleapis.com/youtube/v3/search"
 _API_INFO_URL = "https://www.googleapis.com/youtube/v3/videos"
@@ -50,6 +55,91 @@ _YDL_OPTS = {
 }
 
 _ydl = yt_dlp.YoutubeDL(params=_YDL_OPTS)  # type: ignore[arg-type]
+
+_SC_HOSTS = {"soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"}
+_SC_SHORT_HOSTS = {"on.soundcloud.com", "snd.sc"}
+_SC_LOCKS = [threading.Lock() for _ in range(64)]
+_SC_OPTS = {
+    "format": "bestaudio",
+    "logger": _YoutubeDLLogger(),
+    "fixup": "never",
+    "verbose": args.ydl_verbose,
+    "allowed_extractors": ["soundcloud", "soundcloud:search"],
+    "socket_timeout": 5,
+    "retries": 1,
+    "extractor_retries": 1,
+    "playlistend": 1,
+}
+
+
+def is_soundcloud_query(query: str) -> bool:
+    query = query.strip()
+    if query.lower().startswith("sc:"):
+        return True
+    return urllib.parse.urlsplit(query).netloc.lower() in _SC_HOSTS | _SC_SHORT_HOSTS
+
+
+async def _soundcloud_target(query: str) -> str | None:
+    if query.lower().startswith("sc:"):
+        term = query[3:].strip()
+        return f"scsearch1:{term}" if term else None
+
+    url = urllib.parse.urlsplit(query)
+    if url.scheme not in ("http", "https"):
+        return None
+    if url.netloc.lower() in _SC_SHORT_HOSTS:
+        if not re.fullmatch(r"/[a-zA-Z0-9_-]+/?", url.path):
+            return None
+        # Inspect the redirect before making any request to its destination.
+        response = await _client.get(f"https://{url.netloc}{url.path}", follow_redirects=False)
+        if not response.is_redirect:
+            return None
+        url = urllib.parse.urlsplit(response.headers.get("location", ""))
+
+    if url.netloc.lower() not in _SC_HOSTS or url.scheme not in ("http", "https"):
+        return None
+    if not re.fullmatch(r"/[\w-]+/[\w:-]+/?", url.path):
+        return None
+    return "https://soundcloud.com" + url.path.rstrip("/")
+
+
+def _download_soundcloud(info: dict, path: Path) -> None:
+    # Concurrent requests for one track must not write the same .part file.
+    with _SC_LOCKS[hash(path) % len(_SC_LOCKS)]:
+        if path.is_file():
+            return
+        try:
+            opts = dict(_SC_OPTS, outtmpl=str(path))
+            with yt_dlp.YoutubeDL(opts, auto_init=False) as ydl:
+                # Reuse the selected audio URL without resolving the track again.
+                ydl.process_info(info.copy())
+        except (yt_dlp.utils.YoutubeDLError, OSError) as exc:
+            raise MediaFetchError("SoundCloud download failed") from exc
+        if not path.is_file():
+            raise MediaFetchError("SoundCloud did not return an audio file")
+
+
+def _soundcloud_media(target: str) -> MediaFile | None:
+    with yt_dlp.YoutubeDL(dict(_SC_OPTS)) as ydl:
+        info = ydl.extract_info(target, download=False)
+    if info and target.startswith("scsearch1:"):
+        info = next(iter(info.get("entries") or []), None)
+    if not info or not info.get("duration") or not info.get("url"):
+        return None
+    if not str(info.get("id")).isdecimal() or not info.get("webpage_url"):
+        return None
+
+    track_id = f"soundcloud-{info['id']}"
+    path = _file_path(track_id)
+    timestamp = info.get("timestamp")
+    return MediaFile(
+        id=track_id, file_path=path, link=info["webpage_url"],
+        title=info.get("title") or "SoundCloud", thumbnail=info.get("thumbnail"),
+        duration=math.ceil(info["duration"]), views=info.get("view_count"),
+        likes=info.get("like_count"),
+        published_at=datetime.fromtimestamp(timestamp, timezone.utc) if timestamp is not None else None,
+        download=lambda: _download_soundcloud(info, path),
+    )
 
 
 async def _video_id_from_search(query: str) -> str | None:
@@ -150,6 +240,16 @@ async def _build_media_file(video_id: str) -> MediaFile | None:
 
 
 async def fetch_media_for_query(user_query: str) -> MediaFile | None:
+    user_query = user_query.strip()
+    if is_soundcloud_query(user_query):
+        try:
+            async with asyncio.timeout(15):
+                target = await _soundcloud_target(user_query)
+                return await asyncio.to_thread(_soundcloud_media, target) if target else None
+        except (TimeoutError, httpx.HTTPError, yt_dlp.utils.YoutubeDLError, ValueError, OSError):
+            _logger.warning("SoundCloud track lookup failed")
+            return None
+
     video_id = await _get_video_id(user_query)
     if video_id is None:
         _logger.warning(f"Failed to find video for query '{user_query}'")

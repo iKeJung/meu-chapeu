@@ -40,10 +40,11 @@ class _MusicSession:
     def channel_id(self) -> str:
         return self._vc.channel_id
 
-    def add_to_queue(self, media_file: MediaFile, interaction: UserInteraction) -> None:
+    def add_to_queue(self, media_file: MediaFile, interaction: UserInteraction, deferred: bool = False) -> None:
         self._ensure_not_closed()
 
-        asyncio.create_task(interaction.respond(build_media_response(media_file, interaction.user_id)))
+        response = build_media_response(media_file, interaction.user_id)
+        asyncio.create_task(interaction.followup(response["data"]) if deferred else interaction.respond(response))
         download_task = asyncio.create_task(asyncio.to_thread(media_file.download))
 
         self._logger.info(f"Adding media {media_file.title} from interaction {interaction.id} to the queue and starting download")
@@ -104,19 +105,22 @@ def build_error_response(message: str) -> Dict[str, Any]:
 
 def build_media_response(media: MediaFile, user_id: str) -> Dict[str, Any]:
     like_str = f"{media.likes:,}" if media.likes is not None else "hidden"
-    c = SectionComponent([
+    published = media.published_at.strftime("%Y-%m-%d") if media.published_at else "unknown"
+    views = f"{media.views:,}" if media.views is not None else "hidden"
+    components: list[interactions.Component] = [
            TextComponent(f"### [{media.title}]({media.link})"),
            TextComponent(f"Duration: {media.duration_str()}\n\n"),
-           TextComponent(f"-# Published: {media.published_at.strftime("%Y-%m-%d")}\tViews: {media.views:,}\tLikes: {like_str}")],
-            accessory=ThumbnailComponent(media.thumbnail))
-    return interactions.build_component_response([c], InteractionFlag.SUPPRESS_EMBEDS | InteractionFlag.IS_COMPONENTS_V2)
+           TextComponent(f"-# Published: {published}\tViews: {views}\tLikes: {like_str}")]
+    if media.thumbnail:
+        components = [SectionComponent(components, accessory=ThumbnailComponent(media.thumbnail))]
+    return interactions.build_component_response(components, InteractionFlag.SUPPRESS_EMBEDS | InteractionFlag.IS_COMPONENTS_V2)
 
 
 MAX_MEDIA_DURATION_MINUTES = 120
 
 CHANNEL_NOT_FOUND_RESPONSE = build_error_response("You need to be in a channel I can join or have already joined, in the same server you called me.")
 WRONG_CHANNEL_RESPONSE = build_error_response("You need to be in the same channel I'm currently connected to")
-MEDIA_NOT_FOUND_RESPONSE = build_error_response("Failed to find video. If you provided a link, it may be incorrect. If you used a search query, it may have returned no results.")
+MEDIA_NOT_FOUND_RESPONSE = build_error_response("Could not find a playable track. Check the link or try another search.")
 NOTHING_TO_SKIP_RESPONSE = build_error_response("Nothing to skip")
 NO_SESSION_RESPONSE = build_error_response("I'm not connected in this server")
 MEDIA_DURATION_TOO_LONG_RESPONSE = build_error_response(f"Media duration should be less than {MAX_MEDIA_DURATION_MINUTES} minutes")
@@ -159,22 +163,31 @@ class MusicPlayerBot(UserInteractionHandler):
 
         session = self._sessions.get(guild_id)
 
-        if session is None:
-            session = await self._create_session(guild_id, channel_id, voice_service)
-        elif session.channel_id != channel_id:
+        if session is not None and session.channel_id != channel_id:
             media_task.cancel()
             await interaction.respond(WRONG_CHANNEL_RESPONSE)
             return
 
+        deferred = False
+        if media_fetcher.is_soundcloud_query(interaction.options["query"]) and (session is None or not media_task.done()):
+            deferred = await interaction.respond({"type": interactions.InteractionType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE})
+
+        if session is None:
+            session = await self._create_session(guild_id, channel_id, voice_service)
+
         media = await media_task
         if media is None:
-            await interaction.respond(MEDIA_NOT_FOUND_RESPONSE)
-            return
+            error = MEDIA_NOT_FOUND_RESPONSE
         elif media.duration > MAX_MEDIA_DURATION_MINUTES * 60:
-            await interaction.respond(MEDIA_DURATION_TOO_LONG_RESPONSE)
+            error = MEDIA_DURATION_TOO_LONG_RESPONSE
+        else:
+            session.add_to_queue(media, interaction, deferred)
             return
 
-        session.add_to_queue(media, interaction)
+        if deferred:
+            await interaction.followup(interactions.build_string_followup(error["data"]["content"]))
+        else:
+            await interaction.respond(error)
 
     async def _handle_skip(self, interaction: UserInteraction) -> None:
         session = self._sessions.get(interaction.guild_id)

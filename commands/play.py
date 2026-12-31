@@ -4,6 +4,6 @@ Play = {"name": "play",
         "contexts": [0],           # GUILD
         "options": [{"type": 3,    # STRING
                      "name": "query",
-                     "description": "Search query or link",
+                     "description": "YouTube or SoundCloud link, YouTube search, or sc: followed by a SoundCloud search",
                      "required": True,
                      "autocomplete": False}]}

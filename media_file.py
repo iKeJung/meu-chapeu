@@ -11,11 +11,11 @@ class MediaFile:
     id: str
     file_path: Path
     title: str
-    thumbnail: str
+    thumbnail: str | None
     duration: int
-    views: int
+    views: int | None
     likes: int | None
-    published_at: datetime
+    published_at: datetime | None
     link: str
     download: Callable[[], Any] = field(repr=False)
 
