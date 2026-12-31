@@ -93,7 +93,8 @@ class SoundCloudTests(unittest.IsolatedAsyncioTestCase):
         client = Mock(UserInteractionHandler=object)
         http = Mock(get_user_voice_channel=AsyncMock(return_value="channel"))
         with patch.dict(sys.modules, {"client": client, "voice_client": Mock(), "http_client": http,
-                                      "logs": Mock(), "media_fetcher": fetcher, "opus": Mock()}):
+                                      "logs": Mock(), "media_fetcher": fetcher, "opus": Mock(),
+                                      "config": Mock(config=fetcher.config)}):
             import music_player_bot as bot
 
         interaction = Mock(guild_id="guild", options={"query": LINK},
