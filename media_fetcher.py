@@ -1,6 +1,5 @@
 import asyncio
 import math
-import threading
 from datetime import datetime, timezone
 
 import httpx
@@ -58,7 +57,6 @@ _ydl = yt_dlp.YoutubeDL(params=_YDL_OPTS)  # type: ignore[arg-type]
 
 _SC_HOSTS = {"soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"}
 _SC_SHORT_HOSTS = {"on.soundcloud.com", "snd.sc"}
-_SC_LOCKS = [threading.Lock() for _ in range(64)]
 _SC_OPTS = {
     "format": "bestaudio",
     "logger": _YoutubeDLLogger(),
@@ -104,19 +102,17 @@ async def _soundcloud_target(query: str) -> str | None:
 
 
 def _download_soundcloud(info: dict, path: Path) -> None:
-    # Concurrent requests for one track must not write the same .part file.
-    with _SC_LOCKS[hash(path) % len(_SC_LOCKS)]:
-        if path.is_file():
-            return
-        try:
-            opts = dict(_SC_OPTS, outtmpl=str(path))
-            with yt_dlp.YoutubeDL(opts, auto_init=False) as ydl:
-                # Reuse the selected audio URL without resolving the track again.
-                ydl.process_info(info.copy())
-        except (yt_dlp.utils.YoutubeDLError, OSError) as exc:
-            raise MediaFetchError("SoundCloud download failed") from exc
-        if not path.is_file():
-            raise MediaFetchError("SoundCloud did not return an audio file")
+    if path.is_file():
+        return
+    try:
+        opts = dict(_SC_OPTS, outtmpl=str(path))
+        with yt_dlp.YoutubeDL(opts, auto_init=False) as ydl:
+            # Reuse the selected audio URL without resolving the track again.
+            ydl.process_info(info.copy())
+    except (yt_dlp.utils.YoutubeDLError, OSError) as exc:
+        raise MediaFetchError("SoundCloud download failed") from exc
+    if not path.is_file():
+        raise MediaFetchError("SoundCloud did not return an audio file")
 
 
 def _soundcloud_media(target: str) -> MediaFile | None:
