@@ -2,7 +2,6 @@ import asyncio
 import http_client
 import media_fetcher
 import interactions
-import traceback
 
 from interactions import InteractionFlag, TextComponent, ThumbnailComponent, SectionComponent
 from client import UserInteraction, UserInteractionHandler, VoiceService
@@ -16,6 +15,7 @@ class _QueueItem(NamedTuple):
     media_file: MediaFile
     interaction: UserInteraction
     download_task: asyncio.Task
+    edit_task: asyncio.Task | None
 
 
 class _MusicSession:
@@ -44,11 +44,15 @@ class _MusicSession:
         self._ensure_not_closed()
 
         response = build_media_response(media_file, interaction.user_id)
-        asyncio.create_task(interaction.followup(response["data"]) if deferred else interaction.respond(response))
+        edit_task = None
+        if deferred:
+            edit_task = asyncio.create_task(interaction.edit_original_response(response["data"]))
+        else:
+            asyncio.create_task(interaction.respond(response))
         download_task = asyncio.create_task(asyncio.to_thread(media_file.download))
 
         self._logger.info(f"Adding media {media_file.title} from interaction {interaction.id} to the queue and starting download")
-        self._media_queue.put_nowait(_QueueItem(media_file, interaction, download_task))
+        self._media_queue.put_nowait(_QueueItem(media_file, interaction, download_task, edit_task))
 
     def skip_current(self) -> bool:
         self._ensure_not_closed()
@@ -72,7 +76,7 @@ class _MusicSession:
         try:
             while not self._vc.closed:
                 self._logger.info("Waiting for next media")
-                media_file, interaction, download_task = await self._media_queue.get()
+                media_file, interaction, download_task, edit_task = await self._media_queue.get()
 
                 try:
                     self._logger.info(f"Waiting for download of {media_file}")
@@ -80,14 +84,20 @@ class _MusicSession:
 
                     self._logger.info(f"Now playing {media_file}")
                     await self._vc.play_audio(media_file.opus_packets())
+                    continue
                 except media_fetcher.MediaFetchError:
                     self._logger.exception(f"Failed to fetch {media_file}. Skipping.")
-                    await interaction.followup(interactions.build_string_followup(f"❌ Download error. Skipped.\n```\n{traceback.format_exc()}```"))
-                    continue
+                    error = "❌ Download error. Skipped."
                 except asyncio.CancelledError:
                     raise
                 except Exception:
-                    await interaction.followup(interactions.build_string_followup(f"❌ Error. Skipped.\n```\n{traceback.format_exc()}```"))
+                    self._logger.exception(f"Failed to play {media_file}. Skipping.")
+                    error = "❌ Error. Skipped."
+
+                # A fast failure must not turn the followup into the deferred response.
+                if edit_task is not None and not await edit_task:
+                    continue
+                await interaction.followup(interactions.build_string_followup(error))
 
         except asyncio.CancelledError:
             pass
@@ -185,7 +195,7 @@ class MusicPlayerBot(UserInteractionHandler):
             return
 
         if deferred:
-            await interaction.followup(interactions.build_string_followup(error["data"]["content"]))
+            await interaction.edit_original_response({"content": error["data"]["content"]})
         else:
             await interaction.respond(error)
 

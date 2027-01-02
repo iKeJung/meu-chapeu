@@ -53,6 +53,24 @@ async def respond_interaction(id: str, token: str, response: Dict[str, Any]) -> 
     return success
 
 
+async def edit_original_response(id: str, token: str, data: Dict[str, Any]) -> bool:
+    url = f"{_api_url}/webhooks/{config.application_id}/{token}/messages/@original"
+
+    logger.log("OUT", f"EDITING ORIGINAL RESPONSE FOR INTERACTION {id}")
+    try:
+        resp = await _aclient.patch(url, json=data, timeout=3.0)
+    except httpx.RequestError:
+        logger.warning(f"INTERACTION {id} EDIT REQUEST FAILED")
+        return False
+
+    if not resp.is_success:
+        logger.warning(f"INTERACTION {id} EDIT ERROR, STATUS {resp.status_code}")
+        return False
+
+    logger.log("IN", f"INTERACTION {id} EDIT SUCCESSFUL, STATUS {resp.status_code}")
+    return True
+
+
 async def followup_interaction(id: str, token: str, followup: Dict[str, Any]) -> bool:
     followup_url = f"/webhooks/{config.application_id}/{token}"
 
