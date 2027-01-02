@@ -1,20 +1,26 @@
 import asyncio
+import hashlib
+import ipaddress
 import math
-
-import httpx
+import os
+import re
+import socket
 import tempfile
 import urllib.parse
-import yt_dlp
+import urllib.request
+from pathlib import Path
+
+import httpx
 import isodate  # type: ignore[import-untyped]
-import re
+import yt_dlp
+from yt_dlp.networking._urllib import HTTPHandler, RedirectHandler, UrllibRH
 
 from logs import logger as base_logger
 from config import config
 from media_file import MediaFile
-from pathlib import Path
 from arguments import args
 
-__all__ = ["fetch_media_for_query", "MediaFetchError", "is_soundcloud_query"]
+__all__ = ["fetch_media_for_query", "MediaFetchError", "is_external_query"]
 
 _API_SEARCH_URL = "https://www.googleapis.com/youtube/v3/search"
 _API_INFO_URL = "https://www.googleapis.com/youtube/v3/videos"
@@ -54,83 +60,121 @@ _YDL_OPTS = {
 
 _ydl = yt_dlp.YoutubeDL(params=_YDL_OPTS)  # type: ignore[arg-type]
 
-_SC_HOSTS = {"soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"}
-_SC_SHORT_HOSTS = {"on.soundcloud.com", "snd.sc"}
-_SC_OPTS = {
-    "format": "bestaudio",
+_EXTERNAL_OPTS = {
+    "format": "bestaudio[protocol~='^(https?|m3u8_native|http_dash_segments)$']",
     "logger": _YoutubeDLLogger(),
     "fixup": "never",
     "verbose": args.ydl_verbose,
-    "allowed_extractors": ["soundcloud", "soundcloud:search"],
     "socket_timeout": 5,
     "retries": 1,
+    "fragment_retries": 1,
     "extractor_retries": 1,
+    "extract_flat": "in_playlist",
     "playlistend": 1,
+    "noplaylist": True,
+    "proxy": "",
+    # Never delegate remote requests to ffmpeg outside the filtered transport.
+    "ffmpeg_location": os.devnull,
 }
 
 
-def is_soundcloud_query(query: str) -> bool:
+def _public_connection(address, timeout, source_address):
+    host, port = address
+    if port not in (80, 443):
+        raise OSError("Unsupported port")
+    # Connect to a checked numeric address, keeping the hostname for TLS.
+    for *_, endpoint in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        ip = ipaddress.ip_address(endpoint[0])
+        if ip.is_global and not ip.is_multicast and not ip.is_reserved:
+            try:
+                return socket.create_connection((str(ip), port), timeout, source_address)
+            except OSError:
+                continue
+    raise OSError("No reachable public address")
+
+
+class _PublicHTTPHandler(HTTPHandler):
+    @staticmethod
+    def _make_conn_class(base, req):
+        # Do not allow per-request proxies to bypass the socket checks.
+        return base
+
+    def do_open(self, factory, req, **kwargs):
+        def connect(*args, **options):
+            connection = factory(*args, **options)
+            connection._create_connection = _public_connection
+            return connection
+
+        return super().do_open(connect, req, **kwargs)
+
+
+class _PublicRH(UrllibRH):
+    _SUPPORTED_URL_SCHEMES = ("http", "https")
+
+    def _create_instance(self, proxies, cookiejar, legacy_ssl_support=None):
+        # Apply the same connection policy to redirects and media fragments.
+        opener = urllib.request.OpenerDirector()
+        for handler in (_PublicHTTPHandler(context=self._make_sslcontext()),
+                        urllib.request.HTTPCookieProcessor(cookiejar), RedirectHandler(),
+                        urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPErrorProcessor(),
+                        urllib.request.UnknownHandler()):
+            opener.add_handler(handler)
+        return opener
+
+
+class _ExternalDL(yt_dlp.YoutubeDL):
+    def build_request_director(self, handlers, preferences=None):
+        return super().build_request_director([_PublicRH])
+
+
+def is_external_query(query: str) -> bool:
     query = query.strip()
-    if query.lower().startswith("sc:"):
+    if not re.match(r"^(?:[a-zA-Z][\w+.-]*:)?//", query):
+        return False
+    try:
+        return not _is_youtube_url(urllib.parse.urlsplit(query).netloc)
+    except ValueError:
         return True
-    return urllib.parse.urlsplit(query).netloc.lower() in _SC_HOSTS | _SC_SHORT_HOSTS
 
 
-async def _soundcloud_target(query: str) -> str | None:
-    if query.lower().startswith("sc:"):
-        term = query[3:].strip()
-        return f"scsearch1:{term}" if term else None
-
-    url = urllib.parse.urlsplit(query)
-    if url.scheme not in ("http", "https"):
-        return None
-    if url.netloc.lower() in _SC_SHORT_HOSTS:
-        if not re.fullmatch(r"/[a-zA-Z0-9_-]+/?", url.path):
-            return None
-        # Inspect the redirect before making any request to its destination.
-        response = await _client.get(f"https://{url.netloc}{url.path}", follow_redirects=False)
-        if not response.is_redirect:
-            return None
-        url = urllib.parse.urlsplit(response.headers.get("location", ""))
-
-    if url.netloc.lower() not in _SC_HOSTS or url.scheme not in ("http", "https"):
-        return None
-    if not re.fullmatch(r"/[\w-]+/[\w:-]+/?", url.path):
-        return None
-    return "https://soundcloud.com" + url.path.rstrip("/")
-
-
-def _download_soundcloud(info: dict, path: Path) -> None:
+def _download_external(info: dict, path: Path) -> None:
     if path.is_file():
         return
     try:
-        opts = dict(_SC_OPTS, outtmpl=str(path))
-        with yt_dlp.YoutubeDL(opts, auto_init=False) as ydl:
-            # Reuse the selected audio URL without resolving the track again.
+        with _ExternalDL(dict(_EXTERNAL_OPTS, outtmpl=str(path)), auto_init=False) as ydl:
             ydl.process_info(info.copy())
     except (yt_dlp.utils.YoutubeDLError, OSError) as exc:
-        raise MediaFetchError("SoundCloud download failed") from exc
+        raise MediaFetchError("External download failed") from exc
     if not path.is_file():
-        raise MediaFetchError("SoundCloud did not return an audio file")
+        raise MediaFetchError("No audio file returned")
 
 
-def _soundcloud_media(target: str) -> MediaFile | None:
-    with yt_dlp.YoutubeDL(dict(_SC_OPTS)) as ydl:
+def _external_media(target: str) -> MediaFile | None:
+    url = urllib.parse.urlsplit(target)
+    if url.scheme not in ("http", "https") or not url.hostname or url.username is not None:
+        return None
+    if url.port not in (None, 80, 443) or "\\" in url.netloc:
+        return None
+    with _ExternalDL(dict(_EXTERNAL_OPTS)) as ydl:
         info = ydl.extract_info(target, download=False)
-    if info and target.startswith("scsearch1:"):
-        info = next(iter(info.get("entries") or []), None)
-    if not info or not info.get("duration") or not info.get("url"):
+    if not info or info.get("_type", "video") != "video" or not info.get("url"):
         return None
-    if not str(info.get("id")).isdecimal() or not info.get("webpage_url"):
+    if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming", "post_live"):
+        return None
+    duration = info.get("duration")
+    if type(duration) not in (float, int) or not math.isfinite(duration) or duration <= 0:
         return None
 
-    track_id = f"soundcloud-{info['id']}"
+    source = info.get("extractor_key") or url.hostname
+    source = {"Generic": url.hostname, "Soundcloud": "SoundCloud"}.get(source, source)
+    link = info.get("webpage_url") or target
+    key = f"{source}\0{link}\0{info.get('id')}"
+    track_id = "external-" + hashlib.sha256(key.encode()).hexdigest()
     path = _file_path(track_id)
     return MediaFile(
-        id=track_id, file_path=path, link=info["webpage_url"],
-        title=info.get("title") or "SoundCloud", thumbnail=info.get("thumbnail"),
-        duration=math.ceil(info["duration"]), source="SoundCloud",
-        download=lambda: _download_soundcloud(info, path),
+        id=track_id, file_path=path, link=link, source=source,
+        title=info.get("title") or source, thumbnail=info.get("thumbnail"),
+        duration=math.ceil(duration), download=lambda: _download_external(info, path),
     )
 
 
@@ -181,7 +225,7 @@ def _download(video_id: str) -> None:
 
 
 def _is_youtube_url(netloc: str) -> bool:
-    return netloc.lower() in ["youtu.be", "www.youtube.com", "youtube.com"]
+    return netloc.lower() in ["youtu.be", "www.youtube.com", "youtube.com", "m.youtube.com", "music.youtube.com"]
 
 
 def _validate_video_id(video_id: str | None) -> str | None:
@@ -206,6 +250,8 @@ async def _get_video_id(user_query: str) -> str | None:
     if video_id is not None:
         _logger.info(f"Extracted video ID {video_id} from user query '{user_query}'")
         return video_id
+    if _is_youtube_url(urllib.parse.urlsplit(user_query).netloc):
+        return None
     return await _video_id_from_search(user_query)
 
 
@@ -236,13 +282,12 @@ async def _build_media_file(video_id: str) -> MediaFile | None:
 
 async def fetch_media_for_query(user_query: str) -> MediaFile | None:
     user_query = user_query.strip()
-    if is_soundcloud_query(user_query):
+    if is_external_query(user_query):
         try:
             async with asyncio.timeout(15):
-                target = await _soundcloud_target(user_query)
-                return await asyncio.to_thread(_soundcloud_media, target) if target else None
-        except (TimeoutError, httpx.HTTPError, yt_dlp.utils.YoutubeDLError, ValueError, OSError):
-            _logger.warning("SoundCloud track lookup failed")
+                return await asyncio.to_thread(_external_media, user_query)
+        except (TimeoutError, yt_dlp.utils.YoutubeDLError, ValueError, OSError):
+            _logger.warning("External track lookup failed")
             return None
 
     video_id = await _get_video_id(user_query)

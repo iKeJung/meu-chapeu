@@ -1,16 +1,18 @@
 # Meu Chapeu 🎩
 
-Meu Chapeu is a minimalist Discord bot that streams audio from YouTube and SoundCloud. It was built as a learning exercise and without using ready-made Discord-specific libraries. As such, it is not intended nor suitable for public hosting or large-scale use.
+Meu Chapeu is a minimalist Discord bot that streams audio from YouTube and other sites supported by yt-dlp. It was built as a learning exercise and without using ready-made Discord-specific libraries. As such, it is not intended nor suitable for public hosting or large-scale use.
 
 Users are responsible for ensuring their usage complies with applicable terms of service and copyright laws.
 
 # Usage
 
-- `/play <query>` accepts YouTube links and public SoundCloud track links, including short links that redirect directly to a track. Playlists are unsupported.
-- `/play sc: artist track` searches SoundCloud and queues the first result. Plain searches still use YouTube.
+- `/play <search terms>` searches YouTube and queues the first result.
+- `/play <url>` queues a single track from YouTube or another public HTTP or HTTPS link. For example, paste a SoundCloud track link to play it directly.
 - `/skip`: stops current stream and starts next one in queue, if it exists
 
 To use commands, the user has to be connected to a voice channel the bot has access to.
+
+Tracks are limited to 120 minutes. Playlists and live streams are unsupported. Playback of external links depends on both yt-dlp support and the audio formats enabled in the bot's FFmpeg build.
 
 # Building and running
 

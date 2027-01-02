@@ -161,24 +161,23 @@ class MusicPlayerBot(UserInteractionHandler):
 
     async def _handle_play(self, interaction: UserInteraction, voice_service: VoiceService) -> None:
         guild_id = interaction.guild_id
-        media_task = asyncio.create_task(media_fetcher.fetch_media_for_query(interaction.options["query"]))
+        query = interaction.options["query"]
+        # Keep YouTube lookups parallel, but check voice access before contacting arbitrary sites.
+        media_task = None if media_fetcher.is_external_query(query) else asyncio.create_task(
+            media_fetcher.fetch_media_for_query(query))
 
         channel_id = await http_client.get_user_voice_channel(guild_id, interaction.user_id)
 
-        if channel_id is None:
-            media_task.cancel()
-            await interaction.respond(CHANNEL_NOT_FOUND_RESPONSE)
-            return
-
         session = self._sessions.get(guild_id)
-
-        if session is not None and session.channel_id != channel_id:
-            media_task.cancel()
-            await interaction.respond(WRONG_CHANNEL_RESPONSE)
+        if channel_id is None or (session is not None and session.channel_id != channel_id):
+            if media_task is not None:
+                media_task.cancel()
+            await interaction.respond(CHANNEL_NOT_FOUND_RESPONSE if channel_id is None else WRONG_CHANNEL_RESPONSE)
             return
 
         deferred = False
-        if media_fetcher.is_soundcloud_query(interaction.options["query"]) and (session is None or not media_task.done()):
+        if media_task is None:
+            media_task = asyncio.create_task(media_fetcher.fetch_media_for_query(query))
             deferred = await interaction.respond({"type": interactions.InteractionType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE})
 
         if session is None:
