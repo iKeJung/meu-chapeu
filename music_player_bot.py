@@ -79,10 +79,6 @@ class _MusicSession:
                 self._logger.info("Waiting for next media")
                 media_file, interaction, download_task, edit_task = await self._media_queue.get()
 
-                # Finish the original response before a fast failure can trigger a followup.
-                if edit_task is not None:
-                    await edit_task
-
                 try:
                     self._logger.info(f"Waiting for download of {media_file}")
                     await download_task
@@ -91,11 +87,17 @@ class _MusicSession:
                     await self._vc.play_audio(media_file.opus_packets())
                 except media_fetcher.MediaFetchError:
                     self._logger.exception(f"Failed to fetch {media_file}. Skipping.")
+                    # Don't let a fast failure turn a followup into the deferred response.
+                    if edit_task is not None and not await edit_task:
+                        continue
                     await interaction.followup(interactions.build_string_followup("❌ Download error. Skipped."), ("traceback.py", traceback.format_exc()))  # .py ext enables syntax highlighting
                     continue
                 except asyncio.CancelledError:
                     raise
                 except Exception:
+                    if edit_task is not None and not await edit_task:
+                        self._logger.exception("Playback failed after the original response could not be edited")
+                        continue
                     await interaction.followup(interactions.build_string_followup("❌ Error. Skipped."), ("traceback.py", traceback.format_exc()))
 
         except asyncio.CancelledError:
