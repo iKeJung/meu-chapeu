@@ -2,6 +2,7 @@ import asyncio
 import http_client
 import media_fetcher
 import interactions
+import traceback
 
 from interactions import InteractionFlag, TextComponent, ThumbnailComponent, SectionComponent
 from client import UserInteraction, UserInteractionHandler, VoiceService
@@ -78,26 +79,24 @@ class _MusicSession:
                 self._logger.info("Waiting for next media")
                 media_file, interaction, download_task, edit_task = await self._media_queue.get()
 
+                # Finish the original response before a fast failure can trigger a followup.
+                if edit_task is not None:
+                    await edit_task
+
                 try:
                     self._logger.info(f"Waiting for download of {media_file}")
                     await download_task
 
                     self._logger.info(f"Now playing {media_file}")
                     await self._vc.play_audio(media_file.opus_packets())
-                    continue
                 except media_fetcher.MediaFetchError:
                     self._logger.exception(f"Failed to fetch {media_file}. Skipping.")
-                    error = "❌ Download error. Skipped."
+                    await interaction.followup(interactions.build_string_followup(f"❌ Download error. Skipped.\n```\n{traceback.format_exc()}```"))
+                    continue
                 except asyncio.CancelledError:
                     raise
                 except Exception:
-                    self._logger.exception(f"Failed to play {media_file}. Skipping.")
-                    error = "❌ Error. Skipped."
-
-                # A fast failure must not turn the followup into the deferred response.
-                if edit_task is not None and not await edit_task:
-                    continue
-                await interaction.followup(interactions.build_string_followup(error))
+                    await interaction.followup(interactions.build_string_followup(f"❌ Error. Skipped.\n```\n{traceback.format_exc()}```"))
 
         except asyncio.CancelledError:
             pass
