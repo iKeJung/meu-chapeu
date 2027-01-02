@@ -1,6 +1,5 @@
 import asyncio
 import math
-from datetime import datetime, timezone
 
 import httpx
 import tempfile
@@ -127,13 +126,10 @@ def _soundcloud_media(target: str) -> MediaFile | None:
 
     track_id = f"soundcloud-{info['id']}"
     path = _file_path(track_id)
-    timestamp = info.get("timestamp")
     return MediaFile(
         id=track_id, file_path=path, link=info["webpage_url"],
         title=info.get("title") or "SoundCloud", thumbnail=info.get("thumbnail"),
-        duration=math.ceil(info["duration"]), views=info.get("view_count"),
-        likes=info.get("like_count"),
-        published_at=datetime.fromtimestamp(timestamp, timezone.utc) if timestamp is not None else None,
+        duration=math.ceil(info["duration"]), source="SoundCloud",
         download=lambda: _download_soundcloud(info, path),
     )
 
@@ -214,23 +210,26 @@ async def _get_video_id(user_query: str) -> str | None:
 
 
 async def _build_media_file(video_id: str) -> MediaFile | None:
-    params = {"part": ["snippet", "contentDetails", "statistics"],
+    params = {"part": ["snippet", "contentDetails"],
               "key": config.google_api_token,
               "id": video_id}
     headers = {"Accept": "application/json"}
     _logger.info(f"Fetching metadata for video ID {video_id}")
     res = await _client.get(_API_INFO_URL, headers=headers, params=params)
     if res.status_code == 200:
-        data = res.json()["items"][0]
+        items = res.json()["items"]
+        if not items:
+            return None
+        data = items[0]
+        if data["snippet"].get("liveBroadcastContent") in ("live", "upcoming"):
+            return None
         return MediaFile(id=video_id,
                          file_path=_file_path(video_id),
                          link=_youtube_link(video_id),
                          title=data["snippet"]["title"],
-                         thumbnail=data["snippet"]["thumbnails"]["default"]["url"],
+                         thumbnail=data["snippet"].get("thumbnails", {}).get("default", {}).get("url"),
                          duration=int(isodate.parse_duration(data["contentDetails"]["duration"]).total_seconds()),
-                         views=int(data["statistics"]["viewCount"]),
-                         likes=int(data["statistics"]["likeCount"]) if "likeCount" in data["statistics"] else None,
-                         published_at=isodate.parse_datetime(data["snippet"]["publishedAt"]),
+                         source="YouTube",
                          download=lambda: _download(video_id))
     return None
 

@@ -114,16 +114,15 @@ def build_error_response(message: str) -> Dict[str, Any]:
 
 
 def build_media_response(media: MediaFile, user_id: str) -> Dict[str, Any]:
-    like_str = f"{media.likes:,}" if media.likes is not None else "hidden"
-    published = media.published_at.strftime("%Y-%m-%d") if media.published_at else "unknown"
-    views = f"{media.views:,}" if media.views is not None else "hidden"
     components: list[interactions.Component] = [
            TextComponent(f"### [{media.title}]({media.link})"),
            TextComponent(f"Duration: {media.duration_str()}\n\n"),
-           TextComponent(f"-# Published: {published}\tViews: {views}\tLikes: {like_str}")]
+           TextComponent(f"-# {media.source} · Requested by <@{user_id}>")]
     if media.thumbnail:
         components = [SectionComponent(components, accessory=ThumbnailComponent(media.thumbnail))]
-    return interactions.build_component_response(components, InteractionFlag.SUPPRESS_EMBEDS | InteractionFlag.IS_COMPONENTS_V2)
+    response = interactions.build_component_response(components, InteractionFlag.SUPPRESS_EMBEDS | InteractionFlag.IS_COMPONENTS_V2)
+    response["data"]["allowed_mentions"] = {"parse": []}
+    return response
 
 
 MAX_MEDIA_DURATION_MINUTES = 120
